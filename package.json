@@ -1,0 +1,37 @@
+{
+  "name": "read_note",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@codemirror/commands": "6.11.1",
+    "@codemirror/lang-markdown": "6.5.2",
+    "@codemirror/language": "6.13.1",
+    "@codemirror/state": "6.7.6",
+    "@codemirror/view": "6.43.14",
+    "@lezer/highlight": "1.2.5",
+    "@tauri-apps/api": "2.12.4",
+    "@tauri-apps/plugin-log": "2.10.1",
+    "@tauri-apps/plugin-opener": "2.7.2",
+    "@tiptap/core": "^3.32.2",
+    "@tiptap/extensions": "^3.32.2",
+    "@tiptap/pm": "3.32.2",
+    "@tiptap/starter-kit": "3.32.2",
+    "@tiptap/vue-3": "3.32.2",
+    "dompurify": "3.4.17",
+    "vue": "3.5.13"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.10.1",
+    "@vitejs/plugin-vue": "5.2.1",
+    "typescript": "5.6.2",
+    "vite": "6.0.3",
+    "vue-tsc": "2.1.10"
+  }
+}

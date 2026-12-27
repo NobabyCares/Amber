@@ -1,0 +1,57 @@
+[package]
+name = "amber"
+version = "0.1.0"
+description = "A Tauri App"
+authors = ["you"]
+edition = "2024"
+
+
+[lib]
+name = "read_note_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# WASM 插件尚未完成，默认不编译；修复后再开启 `--features plugins`
+default = []
+plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
+
+[build-dependencies]
+# 当前 lock 中是 2.7.4，将大版本锁定
+tauri-build = { version = "=2.7.4", features = [] }
+
+[dependencies]
+# ===== Tauri 核心生态 (严格对齐当前环境) =====
+tauri = { version = "=2.12.4", features = [] }
+tauri-plugin-opener = "=2.7.2"
+tauri-plugin-log = "=2.10.1"
+log = "=0.4.34"
+
+# ===== 序列化 =====
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+
+# ===== 数据库与时间 =====
+chrono = { version = "=0.4.45", features = ["serde"] }
+sqlx = { version = "=0.8.6", features = ["runtime-tokio", "sqlite", "chrono"] }
+# ===== 异步运行时 (必须与 sqlx 0.8.x 保持 1.x 大版本兼容) =====
+tokio = { version = "=1.52.2", features = ["rt-multi-thread", "macros", "fs", "io-util", "time", "sync"] }
+async-trait = "0.1"
+
+#===== wasm 运行环境（仅 plugins feature 启用）=====
+# 宿主侧：只需要 p2，不需要 preview1 feature
+wasmtime = { version = "50.0.1", default-features = false, features = ["cranelift", "runtime"], optional = true }
+wasmtime-wasi = { version = "50.0.1", optional = true }  # 默认包含 p1 + p2，按需 use 即可
+
+[dev-dependencies]
+tempfile = "=3.27.0"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.38.2"
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+panic = "abort"
+strip = true
