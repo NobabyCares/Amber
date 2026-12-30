@@ -4,10 +4,25 @@ use std::path::{Path, PathBuf};
 use tauri::Manager;
 use tauri::http::{Response, StatusCode};
 
-/// 协议名。前端 iframe 的 src 会用到：
-/// - macOS/Linux: plugin-ui://localhost/<kind>/ui/index.html
-/// - Windows:     http://plugin-ui.localhost/<kind>/ui/index.html
+use crate::utils::plugin_path::{is_valid_kind, parse_plugin_number};
+
+/// 协议名。前端 iframe 的 src 由后端 `get_plugin_ui_url` 生成，格式：
+/// - macOS/Linux: `plugin-ui://localhost/plugins/<编号>/<kind>/ui/index.html`
+/// - Windows:     `http://plugin-ui.localhost/plugins/<编号>/<kind>/ui/index.html`
 pub const SCHEME: &str = "plugin-ui";
+
+/// 生成插件 UI 入口的 iframe 地址（仅负责拼接，不检查文件是否存在）。
+pub(crate) fn ui_entry_url(index: u32, kind: &str) -> String {
+    let path = format!("/plugins/{index}/{kind}/ui/index.html");
+    #[cfg(any(windows, target_os = "android"))]
+    {
+        format!("http://{SCHEME}.localhost{path}")
+    }
+    #[cfg(not(any(windows, target_os = "android")))]
+    {
+        format!("{SCHEME}://localhost{path}")
+    }
+}
 
 /// 注册到 Builder 的异步 handler。
 /// 用异步版本是为了把读文件放到 blocking 线程，不卡 Tokio worker。
@@ -16,7 +31,6 @@ pub fn handle_request_async(
     request: tauri::http::Request<Vec<u8>>,
     responder: tauri::UriSchemeResponder,
 ) {
-    // 从 context 里取出 AppHandle（而不是直接接收 &AppHandle）
     let app_handle = context.app_handle().clone();
     let uri = request.uri().clone();
 
@@ -27,30 +41,30 @@ pub fn handle_request_async(
 }
 
 async fn process(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Response<Cow<'static, [u8]>> {
-    // 1. 定位 plugins 目录（和 setup 里一致）
+    // 与 init/plugins.rs 使用同一路径：<app_data_dir>/plugins
     let plugins_dir = match app.path().app_data_dir() {
         Ok(d) => d.join("plugins"),
         Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "无法定位应用数据目录"),
     };
 
-    // 2. 解析请求路径 → 磁盘路径，做白名单 + 越界校验
-    let file_path = match resolve_file_path(uri, &plugins_dir) {
-        Ok(p) => p,
-        Err(PathError::NotFound(m)) => return err_response(StatusCode::NOT_FOUND, &m),
-        Err(PathError::Forbidden(m)) => return err_response(StatusCode::FORBIDDEN, &m),
-        Err(PathError::BadRequest(m)) => return err_response(StatusCode::BAD_REQUEST, &m),
-    };
+    // 路径解析（canonicalize）与文件读取都属于同步文件 IO，统一放到 blocking 线程
+    let uri_for_task = uri.clone();
+    let read_result = tauri::async_runtime::spawn_blocking(move || {
+        let path = resolve_file_path(&uri_for_task, &plugins_dir)?;
+        let bytes =
+            std::fs::read(&path).map_err(|e| PathError::NotFound(format!("读取失败: {e}")))?;
+        Ok::<_, PathError>((path, bytes))
+    })
+    .await;
 
-    // 3. 读文件（阻塞 IO 放到 blocking 线程池）
-    let read_path = file_path.clone();
-    let bytes = match tauri::async_runtime::spawn_blocking(move || std::fs::read(&read_path)).await
-    {
-        Ok(Ok(b)) => b,
-        Ok(Err(e)) => return err_response(StatusCode::NOT_FOUND, &format!("读取失败: {}", e)),
+    let (file_path, bytes) = match read_result {
+        Ok(Ok(result)) => result,
+        Ok(Err(PathError::NotFound(m))) => return err_response(StatusCode::NOT_FOUND, &m),
+        Ok(Err(PathError::Forbidden(m))) => return err_response(StatusCode::FORBIDDEN, &m),
+        Ok(Err(PathError::BadRequest(m))) => return err_response(StatusCode::BAD_REQUEST, &m),
         Err(_) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, "读文件任务失败"),
     };
 
-    // 4. 按扩展名给 Content-Type
     let mime = mime_for(&file_path);
 
     Response::builder()
@@ -64,69 +78,92 @@ async fn process(app: &tauri::AppHandle, uri: &tauri::http::Uri) -> Response<Cow
 
 // ==================== 路径解析 ====================
 
+#[derive(Debug)]
 enum PathError {
     BadRequest(String),
     Forbidden(String),
     NotFound(String),
 }
 
-/// URL path 形如 `/<kind>/ui/index.html`（两种平台 URI 的 path 部分一致）。
+/// URL path 形如 `/plugins/<编号>/<kind>/ui/...`。
+///
+/// 安全边界：
+/// - 编号必须是规范正整数，kind 必须通过统一校验；
+/// - URL 解码后任何段都不能是 `.` / `..` / 空段，不能带反斜杠；
+/// - 目标文件 canonicalize 后必须仍位于 `<plugin_root>/ui` 内，阻断符号链接逃逸。
 fn resolve_file_path(uri: &tauri::http::Uri, plugins_dir: &Path) -> Result<PathBuf, PathError> {
     let raw = uri.path().trim_start_matches('/');
     if raw.is_empty() {
         return Err(PathError::BadRequest("路径为空".into()));
     }
 
-    let decoded = percent_decode(raw);
+    let decoded = percent_decode(raw)?;
+    if decoded.contains('\\') || decoded.contains('\0') || decoded.contains(':') {
+        return Err(PathError::BadRequest("路径含非法字符".into()));
+    }
 
-    if decoded.split('/').any(|seg| seg == ".." || seg == ".") {
+    let segments: Vec<&str> = decoded.split('/').collect();
+    if segments
+        .iter()
+        .any(|seg| seg.is_empty() || *seg == "." || *seg == "..")
+    {
         return Err(PathError::Forbidden("路径含非法段".into()));
     }
-
-    let (kind, rest) = decoded
-        .split_once('/')
-        .ok_or_else(|| PathError::BadRequest("缺少 kind 段".into()))?;
-
-    if !is_valid_ident(kind) {
-        return Err(PathError::BadRequest(format!("非法 kind: {}", kind)));
+    if segments.len() < 5 || segments[0] != "plugins" || segments[3] != "ui" {
+        return Err(PathError::BadRequest(
+            "路径格式应为 /plugins/<编号>/<kind>/ui/<文件>".into(),
+        ));
     }
 
-    // base 到插件目录，不再加 "ui"
-    let base = plugins_dir.join(kind);
-    let candidate = base.join(rest);
+    let Some(index) = parse_plugin_number(segments[1]) else {
+        return Err(PathError::BadRequest(format!(
+            "非法插件编号: {}",
+            segments[1]
+        )));
+    };
+    let kind = segments[2];
+    if !is_valid_kind(kind) {
+        return Err(PathError::BadRequest(format!("非法 kind: {kind}")));
+    }
 
-    // ui 根目录作为安全边界
-    let ui_root = base
+    // 用规范化后的编号段，避免绕过编号格式检查
+    let plugins_canon = plugins_dir
+        .canonicalize()
+        .map_err(|_| PathError::NotFound("插件根目录不存在".into()))?;
+    let plugin_root = plugins_dir.join(index.to_string()).join(kind);
+    let plugin_root_canon = plugin_root
+        .canonicalize()
+        .map_err(|_| PathError::NotFound(format!("插件 {index}/{kind} 不存在")))?;
+    if !plugin_root_canon.starts_with(&plugins_canon) {
+        return Err(PathError::Forbidden("插件目录越界或为符号链接".into()));
+    }
+    let ui_root = plugin_root
         .join("ui")
         .canonicalize()
-        .map_err(|_| PathError::NotFound(format!("插件 {} 没有 UI 目录", kind)))?;
-    let cand_canon = candidate.canonicalize().map_err(|_| {
-        PathError::NotFound(format!(
-            "文件不存在: {}（解析路径: {}）",
-            rest,
-            candidate.display()
-        ))
-    })?;
+        .map_err(|_| PathError::NotFound(format!("插件 {index}/{kind} 没有 UI 目录")))?;
+    if !ui_root.starts_with(&plugin_root_canon) {
+        return Err(PathError::Forbidden("UI 目录越界或为符号链接".into()));
+    }
 
-    // 必须落在 ui/ 内，杜绝访问 plugins/<kind>/data.db 等
+    let mut candidate = ui_root.clone();
+    for seg in &segments[4..] {
+        candidate.push(seg);
+    }
+    let cand_canon = candidate
+        .canonicalize()
+        .map_err(|_| PathError::NotFound(format!("UI 文件不存在: {}", segments[4..].join("/"))))?;
+
     if !cand_canon.starts_with(&ui_root) {
         return Err(PathError::Forbidden("路径越界".into()));
+    }
+    if !cand_canon.is_file() {
+        return Err(PathError::NotFound("目标不是文件".into()));
     }
 
     Ok(cand_canon)
 }
 
-fn is_valid_ident(s: &str) -> bool {
-    !s.is_empty()
-        && s.chars()
-            .next()
-            // 首字符：字母或下划线（不允许数字）
-            .map_or(false, |c| c.is_ascii_alphabetic() || c == '_')
-            // 剩余字符：字母、数字或下划线
-        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-fn percent_decode(s: &str) -> String {
+fn percent_decode(s: &str) -> Result<String, PathError> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -137,11 +174,12 @@ fn percent_decode(s: &str) -> String {
                 i += 3;
                 continue;
             }
+            return Err(PathError::BadRequest("URL 百分号编码非法".into()));
         }
         out.push(bytes[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| PathError::BadRequest("URL 不是合法 UTF-8".into()))
 }
 
 fn hex_val(b: u8) -> Option<u8> {
@@ -187,5 +225,126 @@ fn err_response(status: StatusCode, msg: &str) -> Response<Cow<'static, [u8]>> {
         .status(status)
         .header("Content-Type", "text/plain; charset=utf-8")
         .body(Cow::Owned(msg.as_bytes().to_vec()))
-        .unwrap()
+        .unwrap_or_else(|_| Response::new(Cow::Owned(b"response error".to_vec())))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn parse_uri(path: &str) -> tauri::http::Uri {
+        path.parse().unwrap()
+    }
+
+    #[test]
+    fn ui_url_uses_expected_protocol_path() {
+        let url = ui_entry_url(2, "hello_wasm");
+        assert!(url.ends_with("/plugins/2/hello_wasm/ui/index.html"));
+        assert!(url.starts_with(SCHEME) || url.starts_with("http://plugin-ui.localhost"));
+    }
+
+    #[test]
+    fn percent_decode_rejects_invalid_sequence() {
+        assert!(matches!(
+            percent_decode("%zz"),
+            Err(PathError::BadRequest(_))
+        ));
+        assert_eq!(percent_decode("a%2Fb").unwrap_or_default(), "a/b");
+    }
+
+    fn setup_ui() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let plugins_dir = dir.path().join("plugins");
+        let root = plugins_dir.join("1").join("hello_wasm");
+        fs::create_dir_all(root.join("ui").join("assets")).unwrap();
+        fs::write(root.join("ui").join("index.html"), "<html></html>").unwrap();
+        fs::write(
+            root.join("ui").join("assets").join("app.js"),
+            "console.log(1)",
+        )
+        .unwrap();
+        fs::write(root.join("manifest.json"), "{}").unwrap();
+        (dir, plugins_dir)
+    }
+
+    #[test]
+    fn resolves_existing_file_inside_ui_dir() {
+        let (_dir, plugins_dir) = setup_ui();
+        let uri: tauri::http::Uri = parse_uri("/plugins/1/hello_wasm/ui/assets/app.js");
+        let resolved = resolve_file_path(&uri, &plugins_dir).unwrap();
+        assert!(resolved.ends_with("ui/assets/app.js"));
+    }
+
+    #[test]
+    fn rejects_traversal_and_encoded_dot_segments() {
+        let (_dir, plugins_dir) = setup_ui();
+        for path in [
+            "/plugins/1/hello_wasm/ui/../manifest.json",
+            "/plugins/1/hello_wasm/ui/%2e%2e/manifest.json",
+            "/plugins/1/hello_wasm/ui/..%2fmanifest.json",
+            "/plugins/1/hello_wasm/ui//assets/app.js",
+        ] {
+            let uri: tauri::http::Uri = parse_uri(path);
+            assert!(
+                matches!(
+                    resolve_file_path(&uri, &plugins_dir),
+                    Err(PathError::Forbidden(_))
+                ),
+                "应拒绝路径: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_bad_prefix_number_kind_and_characters() {
+        let (_dir, plugins_dir) = setup_ui();
+        for path in [
+            "/plugins/01/hello_wasm/ui/index.html",
+            "/plugins/0/hello_wasm/ui/index.html",
+            "/plugins/1/bad.kind/ui/index.html",
+            "/plugins/1/hello_wasm/ui/assets\\app.js",
+            "/plugins/1/hello_wasm/ui/C:/app.js",
+            "/other/1/hello_wasm/ui/index.html",
+        ] {
+            let uri: tauri::http::Uri = parse_uri(path);
+            assert!(
+                matches!(
+                    resolve_file_path(&uri, &plugins_dir),
+                    Err(PathError::BadRequest(_)) | Err(PathError::Forbidden(_))
+                ),
+                "应拒绝路径: {path}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escape_from_ui_dir() {
+        use std::os::unix::fs::symlink;
+
+        let (dir, plugins_dir) = setup_ui();
+        let outside = dir.path().join("outside.js");
+        fs::write(&outside, "secret").unwrap();
+        let ui = plugins_dir.join("1").join("hello_wasm").join("ui");
+        symlink(&outside, ui.join("leak.js")).unwrap();
+        let uri: tauri::http::Uri = parse_uri("/plugins/1/hello_wasm/ui/leak.js");
+        assert!(matches!(
+            resolve_file_path(&uri, &plugins_dir),
+            Err(PathError::Forbidden(_))
+        ));
+
+        // 整个 ui 目录是符号链接时也必须拒绝
+        let outside_ui = dir.path().join("outside_ui");
+        fs::create_dir_all(&outside_ui).unwrap();
+        fs::write(outside_ui.join("index.html"), "secret").unwrap();
+        fs::remove_dir_all(&ui).unwrap();
+        symlink(&outside_ui, &ui).unwrap();
+        let uri: tauri::http::Uri = parse_uri("/plugins/1/hello_wasm/ui/index.html");
+        assert!(matches!(
+            resolve_file_path(&uri, &plugins_dir),
+            Err(PathError::Forbidden(_))
+        ));
+    }
 }

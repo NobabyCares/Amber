@@ -210,7 +210,7 @@ impl NodeService {
         .bind(&node.hash)
         .bind(&node.path)
         .bind(&node.file_type)
-        .bind(&node.create_time)
+        .bind(node.create_time)
         .bind(node.total_minute)
         .bind(node.score)
         .bind(&node.description)

@@ -99,7 +99,7 @@ impl NoteService {
             )
             .bind(&note.name)
             .bind(&note.author)
-            .bind(&note.update_time)
+            .bind(note.update_time)
             .bind(id)
             .execute(pool)
             .await
@@ -123,8 +123,8 @@ impl NoteService {
         .bind(&note.name)
         .bind(&note.author)
         .bind(&note.path)
-        .bind(&note.create_time)
-        .bind(&note.update_time)
+        .bind(note.create_time)
+        .bind(note.update_time)
         .execute(pool)
         .await
         .map_err(ServiceError::Db)?;

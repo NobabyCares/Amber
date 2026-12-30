@@ -1,15 +1,13 @@
-// 对应后端 services/dto/query.rs
+// 对应 Rust 后端各 service 的 Query 结构（分页字段扁平传递）
+
 export interface Pagination {
   limit?: number;
   offset?: number;
   order_by?: string;
 }
 
-export interface BaseFilter {
+export interface NodeQuery extends Pagination {
   id?: number;
-}
-
-export interface NodeQuery extends BaseFilter, Pagination {
   name?: string;
   path?: string;
   file_type?: string;
@@ -18,19 +16,31 @@ export interface NodeQuery extends BaseFilter, Pagination {
   hidden?: boolean;
 }
 
-export interface TagQuery extends BaseFilter, Pagination {
+export interface TagQuery extends Pagination {
+  id?: number;
   name?: string;
 }
 
-export interface StoreHouseQuery extends BaseFilter, Pagination {
+export interface StoreHouseQuery extends Pagination {
+  id?: number;
   name?: string;
 }
 
-export interface NodeTagFilter {
-  node_id?: number;
-  tag_id?: number;
-  tag_names?: string[];
-  any_tag_names?: string[];
+export interface NoteQuery extends Pagination {
+  id?: number;
+  name?: string;
+  author?: string;
+  path?: string;
 }
 
-export interface NodeTagQuery extends NodeTagFilter, Pagination {}
+/** get_tags 入参：某个 identity（node.id 或 note.id）的标签 */
+export interface IdentityTagQuery extends Pagination {
+  identity_id: number;
+}
+
+/** get_identity 入参：某个 tag 下的实体 */
+export interface IdentityQuery extends Pagination {
+  tag_id: number;
+  /** 为空 = 全部已注册类型（node、note） */
+  types?: string[];
+}

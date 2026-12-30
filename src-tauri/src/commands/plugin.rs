@@ -1,74 +1,48 @@
-/*use crate::plugins::plugin_args::PluginArgs;
-use crate::plugins::plugin_db_request_response::{DbRequest, DbResponse};
-use crate::plugins::plugin_db_service::PluginDbService;
-use crate::plugins::plugin_entry::PluginEntry; // ★ 引入这个
-use crate::plugins::plugin_manager::PluginManager;
-use crate::plugins::plugin_manifest::PluginManifest;
-use crate::plugins::plugin_wasm_host::PluginWasmHost;
+use std::path::Path;
+use std::sync::Arc;
 
 use tauri::State;
-use wasmtime::Engine; // ★ 引入这个
 
-pub struct PluginState(pub std::sync::Mutex<PluginManager>);
+use crate::init::webview2::WebView2Status;
+use crate::plugins::{DispatchResult, PluginArgs, PluginInfo, PluginManager};
 
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct WebView2Status {
-    pub version: String,
-    pub sufficient: bool,
+pub struct PluginState(pub Arc<PluginManager>);
+
+#[tauri::command]
+pub fn list_plugins(state: State<'_, PluginState>) -> Result<Vec<PluginInfo>, String> {
+    state.0.list().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub async fn plugin_db_query(
-    kind: String,
-    request: DbRequest,
+pub async fn refresh_plugins(state: State<'_, PluginState>) -> Result<Vec<PluginInfo>, String> {
+    let manager = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.refresh())
+        .await
+        .map_err(|e| format!("刷新插件任务失败: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_plugin(
     state: State<'_, PluginState>,
-) -> Result<DbResponse, String> {
-    // 构造 PluginArgs 以便传给 get_db_context
-    let args = PluginArgs {
-        kind,
-        content: String::new(),
-    };
-
-    let (db_path, schema_info) = {
-        let manager = state.0.lock().map_err(|e| e.to_string())?;
-        manager
-            .get_db_context(&args)
-            // ★ Option 转 Result
-            .ok_or_else(|| format!("插件 {} 没有可用数据库", args.kind))?
-    };
-
-    let resp = PluginDbService::handle(&db_path, &schema_info, &request).await;
-    Ok(resp)
-}
-
-#[tauri::command]
-pub async fn list_plugins(state: State<'_, PluginState>) -> Result<Vec<PluginManifest>, String> {
-    let mut manager = state.0.lock().map_err(|e| e.to_string())?;
-    // ★ map_err 转 String
-    manager.scan().map_err(|e| e.to_string())
+    zip_path: String,
+) -> Result<PluginInfo, String> {
+    if zip_path.trim().is_empty() {
+        return Err("zip 路径不能为空".to_string());
+    }
+    let manager = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.import_zip(Path::new(&zip_path)))
+        .await
+        .map_err(|e| format!("导入插件任务失败: {e}"))?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub async fn dispatch_dynamic_tag(
     state: State<'_, PluginState>,
     args: PluginArgs,
-) -> Result<String, String> {
-    // 1. 用新增的方法，在锁内克隆出 Engine 和 Entry，随后大括号结束，锁被立即释放
-    let (engine, entry) = {
-        let manager = state.0.lock().map_err(|e| e.to_string())?;
-        manager
-            .get_dispatch_context(&args.kind)
-            .ok_or_else(|| format!("找不到插件: {}", args.kind))?
-    }; // ★ 锁在此处释放，后续 .await 完全没有问题
-
-    // 2. 在锁外序列化参数
-    let serialized_args = serde_json::to_vec(&args).map_err(|e| e.to_string())?;
-
-    // 3. 在锁外异步执行
-    let host = PluginWasmHost::new(&engine, &entry);
-    host.dispatch(&serialized_args)
-        .await
-        .map_err(|e| e.to_string())
+) -> Result<DispatchResult, String> {
+    state.0.dispatch(&args).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -76,10 +50,38 @@ pub async fn get_plugin_style(
     state: State<'_, PluginState>,
     args: PluginArgs,
 ) -> Result<String, String> {
-    let manager = state.0.lock().map_err(|e| e.to_string())?;
-    // ★ map_err 转 String
-    manager.get_style(&args).map_err(|e| e.to_string())
-}*/
-use crate::plugins::plugin_manager::PluginManager;
+    state.0.get_style(&args).await.map_err(|e| e.to_string())
+}
 
-pub struct PluginState(pub std::sync::Mutex<PluginManager>);
+#[tauri::command]
+pub async fn get_plugin_ui_url(
+    state: State<'_, PluginState>,
+    kind: String,
+    index: Option<u32>,
+) -> Result<String, String> {
+    state
+        .0
+        .ui_url(&kind, index)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn backup_plugins(
+    state: State<'_, PluginState>,
+    target_path: String,
+) -> Result<String, String> {
+    if target_path.trim().is_empty() {
+        return Err("备份路径不能为空".to_string());
+    }
+    let manager = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || manager.backup_plugins(Path::new(&target_path)))
+        .await
+        .map_err(|e| format!("备份插件任务失败: {e}"))?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_webview2_status(status: State<'_, WebView2Status>) -> WebView2Status {
+    status.inner().clone()
+}

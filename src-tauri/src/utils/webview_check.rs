@@ -26,13 +26,9 @@ pub fn check_webview2_version() -> Option<String> {
     }
 }
 
-#[cfg(not(windows))]
-pub fn check_webview2_version() -> Option<String> {
-    None // 非 Windows 平台无需检测
-}
-
 /// 比较 WebView2 版本是否 >= 阈值。
 /// 版本格式如 "131.0.2903.86"，按点分段逐段比较数值。
+#[cfg(windows)]
 pub fn is_version_gte(version: &str, min: &str) -> bool {
     let parse =
         |s: &str| -> Vec<u64> { s.split('.').filter_map(|p| p.parse::<u64>().ok()).collect() };

@@ -14,7 +14,7 @@ src-tauri/
 │  ├─ model/            数据结构（Serialize/Deserialize/FromRow）
 │  ├─ init/             启动初始化（数据库、日志、根目录…）
 │  ├─ utils/            无状态工具函数
-│  └─ plugins/          WASM 插件（feature = "plugins"，默认不编译）
+│  └─ plugins/          WASM 插件（feature = "plugins"，当前默认启用）
 ```
 
 职责边界：
@@ -114,5 +114,5 @@ src-tauri/
   ```
 - `cargo check` / `clippy` 零 warning；未使用的 import、变量、死代码提交前删掉。
 - 依赖版本：`Cargo.toml` 中关键依赖锁定小版本（现有风格 `=x.y.z`），升级单独提交并跑全量测试。
-- 插件未完成前保持 `#[cfg(feature = "plugins")]` 门控，`default` feature 不开启；新增功能不得让默认构建依赖插件代码。
+- 插件相关代码保持 `#[cfg(feature = "plugins")]` 门控；当前 `default = ["plugins"]`，同时保证 `cargo check --no-default-features` 可通过。
 - Commit 粒度：一次提交只做一件事（schema、service、commands、测试分开），提交信息用祈使句概括改动。

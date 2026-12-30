@@ -12,15 +12,19 @@ use log::{info, warn};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .manage(init::note::NoteRoot::default())
         // ============ 日志 ============
-        .plugin(init::logger::init_logger())
-        // ============ 自定义协议 ============
-        .register_asynchronous_uri_scheme_protocol(
-            crate::utils::plugin_ui_protocol::SCHEME,
-            crate::utils::plugin_ui_protocol::handle_request_async,
-        )
+        .plugin(init::logger::init_logger());
+
+    // ============ 自定义协议（仅插件 feature 启用） ============
+    #[cfg(feature = "plugins")]
+    let builder = builder.register_asynchronous_uri_scheme_protocol(
+        crate::utils::plugin_ui_protocol::SCHEME,
+        crate::utils::plugin_ui_protocol::handle_request_async,
+    );
+
+    builder
         // ============ 初始化 ============
         .setup(|app| {
             let handle = app.handle().clone();
@@ -48,6 +52,7 @@ pub fn run() {
         })
         // ============ 其他插件 ============
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         // ============ 命令注册（统一在 register.rs） ============
         .invoke_handler(commands::register::handlers())
         .run(tauri::generate_context!())

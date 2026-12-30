@@ -11,9 +11,15 @@ name = "read_note_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [features]
-# WASM 插件尚未完成，默认不编译；修复后再开启 `--features plugins`
-default = []
-plugins = ["dep:wasmtime", "dep:wasmtime-wasi"]
+# WASM 插件默认启用；仍保留 feature 门控，便于最小构建或单独排查插件问题
+default = ["plugins"]
+plugins = [
+    "dep:wasmtime",
+    "dep:wasmtime-wasi",
+    "dep:zip",
+    "dep:flate2",
+    "dep:tempfile",
+]
 
 [build-dependencies]
 # 当前 lock 中是 2.7.4，将大版本锁定
@@ -39,8 +45,15 @@ async-trait = "0.1"
 
 #===== wasm 运行环境（仅 plugins feature 启用）=====
 # 宿主侧：只需要 p2，不需要 preview1 feature
-wasmtime = { version = "50.0.1", default-features = false, features = ["cranelift", "runtime"], optional = true }
-wasmtime-wasi = { version = "50.0.1", optional = true }  # 默认包含 p1 + p2，按需 use 即可
+wasmtime = { version = "50.0.1", default-features = false, features = ["cranelift", "runtime", "component-model", "async"], optional = true }
+wasmtime-wasi = { version = "50.0.1", default-features = false, features = ["p2"], optional = true }
+# zip 读写：禁用默认功能，只保留 deflate/flate2，避免带入 aes/bzip2/lzma 等无用依赖
+zip = { version = "=2.6.1", default-features = false, features = ["deflate-flate2", "flate2"], optional = true }
+# zip 的 deflate-flate2 未启用后端，由这里启用 rust_backend；同时用于备份压缩
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"], optional = true }
+# 导入临时目录与备份临时文件（需与 plugins 目录同盘，保证 rename 原子性）
+tempfile = { version = "=3.27.0", optional = true }
+tauri-plugin-dialog = "=2.8.4"
 
 [dev-dependencies]
 tempfile = "=3.27.0"

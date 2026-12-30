@@ -1,3 +1,5 @@
+#[cfg(feature = "plugins")]
+use super::plugin;
 use super::{identity_tag, node, note, store_house, tag};
 use crate::init::note as note_root_cmd;
 
@@ -30,5 +32,21 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sy
         note::save_note,
         note_root_cmd::set_note_root,
         // ============ Plugin（feature = "plugins" 时再注册） ============
+        #[cfg(feature = "plugins")]
+        plugin::list_plugins,
+        #[cfg(feature = "plugins")]
+        plugin::refresh_plugins,
+        #[cfg(feature = "plugins")]
+        plugin::import_plugin,
+        #[cfg(feature = "plugins")]
+        plugin::dispatch_dynamic_tag,
+        #[cfg(feature = "plugins")]
+        plugin::get_plugin_style,
+        #[cfg(feature = "plugins")]
+        plugin::get_plugin_ui_url,
+        #[cfg(feature = "plugins")]
+        plugin::backup_plugins,
+        #[cfg(feature = "plugins")]
+        plugin::get_webview2_status,
     ]
 }

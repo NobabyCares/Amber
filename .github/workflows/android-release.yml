@@ -1,0 +1,181 @@
+name: Android Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ANDROID_HOME: /usr/local/lib/android/sdk
+  ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+  NDK_VERSION: 29.0.13846066
+  NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.13846066
+  ANDROID_NDK: /usr/local/lib/android/sdk/ndk/29.0.13846066
+  ANDROID_NDK_HOME: /usr/local/lib/android/sdk/ndk/29.0.13846066
+  ANDROID_NDK_ROOT: /usr/local/lib/android/sdk/ndk/29.0.13846066
+  ANDROID_BUILD_TOOLS_VERSION: 37.0.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-android-release:
+    name: Build Android release APK (arm64-v8a)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12.30.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26.15.1
+
+      - name: Setup Java
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+          key: android-aarch64
+
+      - name: Install pnpm dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Android SDK and NDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
+            "platform-tools" \
+            "platforms;android-37.0" \
+            "build-tools;$ANDROID_BUILD_TOOLS_VERSION" \
+            "ndk;$NDK_VERSION"
+          test -d "$ANDROID_HOME/platforms/android-37.0"
+          test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/zipalign"
+          test -x "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION/apksigner"
+          test -f "$NDK_HOME/source.properties"
+
+      - name: Show tool versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+          pnpm --version
+          rustc --version
+          cargo --version
+          rustup target list --installed
+          java -version
+          grep '^Pkg.Revision' "$NDK_HOME/source.properties"
+
+      - name: Generate Android project
+        run: pnpm tauri android init --ci --skip-targets-install
+
+      - name: Cache Gradle
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml', 'src-tauri/gen/android/**/*.gradle*', 'src-tauri/gen/android/gradle/wrapper/gradle-wrapper.properties', 'src-tauri/gen/android/gradle.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Build release APK for aarch64
+        run: pnpm tauri android build --target aarch64 --apk --ci
+
+      - name: Sign release APK with temporary CI key
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_DIR="src-tauri/gen/android/app/build/outputs/apk/universal/release"
+          echo "APK directory contents:"
+          ls -lah "$APK_DIR"
+          UNSIGNED_APK=$(find "$APK_DIR" -maxdepth 1 -type f -name '*release*.apk' ! -name '*signed*' | head -n 1)
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "No release APK found in $APK_DIR" >&2
+            exit 1
+          fi
+
+          KEYSTORE="$RUNNER_TEMP/read_note-ci-release.keystore"
+          KEY_ALIAS="read_note"
+          KEYSTORE_PASSWORD="$(openssl rand -hex 24)"
+          keytool -genkeypair -noprompt \
+            -keystore "$KEYSTORE" \
+            -storetype PKCS12 \
+            -alias "$KEY_ALIAS" \
+            -keyalg RSA \
+            -keysize 4096 \
+            -validity 10000 \
+            -storepass "$KEYSTORE_PASSWORD" \
+            -keypass "$KEYSTORE_PASSWORD" \
+            -dname "CN=read_note CI, OU=Personal, O=Personal, L=Local, ST=Local, C=CN"
+
+          BUILD_TOOLS="$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS_VERSION"
+          ALIGNED_APK="$RUNNER_TEMP/read_note-aligned.apk"
+          SIGNED_APK="$RUNNER_TEMP/read_note-arm64-v8a-release-signed.apk"
+          "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks "$KEYSTORE" \
+            --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_PASSWORD" \
+            --key-pass "pass:$KEYSTORE_PASSWORD" \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+          "$BUILD_TOOLS/zipalign" -c -P 16 4 "$SIGNED_APK"
+
+          mkdir -p artifacts
+          cp "$SIGNED_APK" artifacts/read_note-arm64-v8a-release-signed.apk
+          rm -f "$KEYSTORE" "$ALIGNED_APK" "$SIGNED_APK"
+
+      - name: Report APK size
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="artifacts/read_note-arm64-v8a-release-signed.apk"
+          BYTES=$(stat -c '%s' "$APK")
+          MIB=$(awk -v b="$BYTES" 'BEGIN { printf "%.2f", b / 1024 / 1024 }')
+          HUMAN=$(du -h "$APK" | cut -f1)
+          {
+            echo "### Android release APK"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "| --- | --- |"
+            echo "| 文件 | \`$(basename "$APK")\` |"
+            echo "| ABI | arm64-v8a (aarch64) |"
+            echo "| 大小 | $HUMAN ($MIB MiB / $BYTES bytes) |"
+            echo "| 签名 | CI 临时自签名密钥（每次构建不同） |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ls -lh "$APK"
+          echo "APK size: $HUMAN ($MIB MiB / $BYTES bytes)"
+
+      - name: Upload signed release APK
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: read_note-android-arm64-release-signed-${{ github.run_number }}
+          path: artifacts/read_note-arm64-v8a-release-signed.apk
+          if-no-files-found: error
+          retention-days: 30

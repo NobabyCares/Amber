@@ -103,4 +103,4 @@ pnpm dev          # 本地运行验证交互
 - 所有跨进程数据结构以 `src-tauri/src/model/` 和 `services/**` 的 serde 结构为准；字段增删改必须同时改 `src/types/` 对应接口。
 - `time` 字段是 RFC3339 字符串；可空字段用 `T | null`，可选查询参数用 `param?: T`（对应 Rust `Option<T>` 且前端省略该 key）。
 - 分页参数扁平传递：`{ limit, offset, order_by }` 直接展开在查询对象上（对应 Rust `#[serde(flatten)] page: Option<Pagination>`）；`order_by` 前缀 `-` 表示倒序。
-- 插件未恢复前，`api/plugin.ts` 里的命令在前端调用会失败，插件测试页属于已知不可用区域；不要在其他业务页面依赖插件 API。
+- 插件相关 API 与契约见 `docs/plugin.md`，笔记编辑与插件标签方案见 `docs/note-editor.md`：`api/plugin.ts` 只做薄封装，插件列表、笔记动态标签与左侧插件 UI 按钮开关通过 Pinia `stores/plugin.ts` 共享状态；旧 `plugin_db`/CodeMirror 插件能力已废弃，禁止再引用。

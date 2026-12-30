@@ -28,7 +28,7 @@ pub struct FileService;
 /// - Path::file_name() 取最后一段，自动剥离所有目录成分：
 ///   "../etc/passwd" -> "passwd"，"/etc/passwd" -> "passwd"，"a/b/../c" -> "c"
 ///   （注意：note_dir.join 传入绝对路径会直接丢弃 note_dir，这是 join 的坑，
-///    所以绝不能把原始 name 直接 join，必须先过这个函数）
+///   所以绝不能把原始 name 直接 join，必须先过这个函数）
 /// - 再拒绝空名 / 含 NUL 的名字
 fn safe_file_name(raw: &str) -> Result<String, ServiceError> {
     Path::new(raw)

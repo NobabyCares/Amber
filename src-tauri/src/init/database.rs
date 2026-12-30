@@ -95,6 +95,24 @@ async fn has_legacy_schema(pool: &SqlitePool) -> Result<bool, String> {
     Ok(has_migrations == 0)
 }
 
+fn remove_db_files(db_path: &Path) -> Result<(), String> {
+    let mut targets = vec![db_path.to_path_buf()];
+    let mut wal = db_path.as_os_str().to_os_string();
+    wal.push("-wal");
+    targets.push(wal.into());
+    let mut shm = db_path.as_os_str().to_os_string();
+    shm.push("-shm");
+    targets.push(shm.into());
+
+    for path in targets {
+        if path.exists() {
+            std::fs::remove_file(&path)
+                .map_err(|e| format!("删除旧数据库文件 {} 失败: {}", path.display(), e))?;
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,22 +181,4 @@ mod tests {
 
         pool.close().await;
     }
-}
-
-fn remove_db_files(db_path: &Path) -> Result<(), String> {
-    let mut targets = vec![db_path.to_path_buf()];
-    let mut wal = db_path.as_os_str().to_os_string();
-    wal.push("-wal");
-    targets.push(wal.into());
-    let mut shm = db_path.as_os_str().to_os_string();
-    shm.push("-shm");
-    targets.push(shm.into());
-
-    for path in targets {
-        if path.exists() {
-            std::fs::remove_file(&path)
-                .map_err(|e| format!("删除旧数据库文件 {} 失败: {}", path.display(), e))?;
-        }
-    }
-    Ok(())
 }

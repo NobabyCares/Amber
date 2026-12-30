@@ -2,6 +2,7 @@ use log::info;
 #[cfg(windows)]
 use log::warn;
 use tauri::Manager;
+#[cfg(windows)]
 const MIN_WEBVIEW2_VERSION: &str = "1.0.2365.46";
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct WebView2Status {
