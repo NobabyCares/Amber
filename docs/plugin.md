@@ -13,7 +13,7 @@
 
 ## 2. 目录结构
 
-插件根目录：`<app_data_dir>/plugins/`（当前平台示例：Linux `~/.local/share/com.tiny.read_note/plugins`）。
+插件根目录：`<app_data_dir>/plugins/`（当前平台示例：Linux `~/.local/share/com.tiny.readnote/plugins`）。
 
 ```
 plugins/
